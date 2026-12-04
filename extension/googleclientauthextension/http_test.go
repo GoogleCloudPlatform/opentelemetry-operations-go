@@ -46,13 +46,23 @@ func TestRoundTripper(t *testing.T) {
 	tokenString := string(b)
 	// Mimic metadata server, and return the fake access token.
 	srvProvidingTokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Return 404 for non-token paths (such as project/project-id) so
+		// cloud.google.com/go/compute/metadata does not cache the fake token
+		// globally as the GCE project ID.
+		if r.URL.Path != "/computeMetadata/v1/instance/service-accounts/default/token" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		_, _ = fmt.Fprint(w, tokenString)
 	}))
 	defer srvProvidingTokens.Close()
 	t.Setenv("GCE_METADATA_HOST", srvProvidingTokens.Listener.Addr().String())
 	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "")
-	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GOOGLE_CLOUD_PROJECT", "")
+	tempDir := t.TempDir()
+	t.Setenv("HOME", tempDir)
+	t.Setenv("APPDATA", tempDir)
 
 	ca := clientAuthenticator{
 		config: &Config{
@@ -82,6 +92,11 @@ func TestRoundTripper(t *testing.T) {
 	header.Set("foo", "bar")
 	_, err = rt.RoundTrip(&http.Request{Header: header})
 	assert.NoError(t, err)
+
+	// Verify the fake metadata server did not pollute the global metadata
+	// project ID cache with the fake token response.
+	noProjectCA := clientAuthenticator{config: CreateDefaultConfig().(*Config)}
+	assert.ErrorContains(t, noProjectCA.Start(t.Context(), nil), "no project")
 }
 
 func TestRoundTripperWithIDToken(t *testing.T) {
