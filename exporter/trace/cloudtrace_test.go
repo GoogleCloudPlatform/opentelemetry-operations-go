@@ -115,6 +115,7 @@ func TestExporter_Retry(t *testing.T) {
 		option.WithEndpoint(testServer.Endpoint),
 		option.WithoutAuthentication(),
 		option.WithGRPCDialOption(grpc.WithTransportCredentials(insecure.NewCredentials())),
+		option.WithTelemetryDisabled(),
 	}
 	handler := &errorHandler{}
 
@@ -156,6 +157,7 @@ func TestExporter_RetryEnabled_NoRetries(t *testing.T) {
 		option.WithEndpoint(testServer.Endpoint),
 		option.WithoutAuthentication(),
 		option.WithGRPCDialOption(grpc.WithTransportCredentials(insecure.NewCredentials())),
+		option.WithTelemetryDisabled(),
 	}
 
 	// Create Google Cloud Trace Exporter
@@ -212,6 +214,7 @@ func TestExporter_Timeout(t *testing.T) {
 		option.WithEndpoint(testServer.Endpoint),
 		option.WithoutAuthentication(),
 		option.WithGRPCDialOption(grpc.WithTransportCredentials(insecure.NewCredentials())),
+		option.WithTelemetryDisabled(),
 	}
 	handler := &errorHandler{}
 
@@ -285,6 +288,7 @@ func TestExporter_ExportWithUserAgent(t *testing.T) {
 		option.WithEndpoint(lis.Addr().String()),
 		option.WithoutAuthentication(),
 		option.WithGRPCDialOption(grpc.WithTransportCredentials(insecure.NewCredentials())),
+		option.WithTelemetryDisabled(),
 	}
 
 	// Create Google Cloud Trace Exporter
