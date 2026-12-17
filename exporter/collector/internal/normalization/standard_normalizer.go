@@ -50,7 +50,7 @@ type standardNormalizer struct {
 func (s *standardNormalizer) NormalizeExponentialHistogramDataPoint(point pmetric.ExponentialHistogramDataPoint, identifier uint64) bool {
 	start, hasStart := s.startCache.GetExponentialHistogramDataPoint(identifier)
 	if !hasStart {
-		if point.StartTimestamp() == 0 || !point.StartTimestamp().AsTime().Before(point.Timestamp().AsTime()) {
+		if point.StartTimestamp() == 0 || !startBeforeEnd(point.StartTimestamp(), point.Timestamp()) {
 			// This is the first time we've seen this metric, or we received
 			// an explicit reset point as described in
 			// https://github.com/open-telemetry/opentelemetry-specification/blob/9555f9594c7ffe5dc333b53da5e0f880026cead1/specification/metrics/datamodel.md#resets-and-gaps
@@ -79,7 +79,7 @@ func (s *standardNormalizer) NormalizeExponentialHistogramDataPoint(point pmetri
 		// don't find a previous point
 		previous = start
 	}
-	if !point.StartTimestamp().AsTime().Before(point.Timestamp().AsTime()) ||
+	if !startBeforeEnd(point.StartTimestamp(), point.Timestamp()) ||
 		(point.StartTimestamp() == 0 && lessThanExponentialHistogramDataPoint(point, previous)) {
 		// This is a reset point, but we have seen this timeseries before, so we know the reset happened in the time period since the last point.
 		// Assume the reset occurred at T - 1 ms, and leave the value untouched.
@@ -95,7 +95,7 @@ func (s *standardNormalizer) NormalizeExponentialHistogramDataPoint(point pmetri
 		s.startCache.SetExponentialHistogramDataPoint(identifier, zeroPoint)
 		return true
 	}
-	if !start.Timestamp().AsTime().Before(point.Timestamp().AsTime()) {
+	if !startBeforeEnd(start.Timestamp(), point.Timestamp()) {
 		// We found a cached start timestamp that wouldn't produce a valid point.
 		// Drop it and log.
 		s.log.Info(
@@ -148,7 +148,7 @@ func subtractExponentialBuckets(a, b pmetric.ExponentialHistogramDataPointBucket
 func (s *standardNormalizer) NormalizeHistogramDataPoint(point pmetric.HistogramDataPoint, identifier uint64) bool {
 	start, hasStart := s.startCache.GetHistogramDataPoint(identifier)
 	if !hasStart {
-		if point.StartTimestamp() == 0 || !point.StartTimestamp().AsTime().Before(point.Timestamp().AsTime()) {
+		if point.StartTimestamp() == 0 || !startBeforeEnd(point.StartTimestamp(), point.Timestamp()) {
 			// This is the first time we've seen this metric, or we received
 			// an explicit reset point as described in
 			// https://github.com/open-telemetry/opentelemetry-specification/blob/9555f9594c7ffe5dc333b53da5e0f880026cead1/specification/metrics/datamodel.md#resets-and-gaps
@@ -175,7 +175,7 @@ func (s *standardNormalizer) NormalizeHistogramDataPoint(point pmetric.Histogram
 		// don't find a previous point
 		previous = start
 	}
-	if !point.StartTimestamp().AsTime().Before(point.Timestamp().AsTime()) ||
+	if !startBeforeEnd(point.StartTimestamp(), point.Timestamp()) ||
 		(point.StartTimestamp() == 0 && lessThanHistogramDataPoint(point, previous)) {
 		// This is a reset point, but we have seen this timeseries before, so we know the reset happened in the time period since the last point.
 		// Assume the reset occurred at T - 1 ms, and leave the value untouched.
@@ -192,7 +192,7 @@ func (s *standardNormalizer) NormalizeHistogramDataPoint(point pmetric.Histogram
 		s.startCache.SetHistogramDataPoint(identifier, zeroPoint)
 		return true
 	}
-	if !start.Timestamp().AsTime().Before(point.Timestamp().AsTime()) {
+	if !startBeforeEnd(start.Timestamp(), point.Timestamp()) {
 		// We found a cached start timestamp that wouldn't produce a valid point.
 		// Drop it and log.
 		s.log.Info(
@@ -247,7 +247,7 @@ func bucketBoundariesEqual(a, b pcommon.Float64Slice) bool {
 func (s *standardNormalizer) NormalizeNumberDataPoint(point pmetric.NumberDataPoint, identifier uint64) bool {
 	start, hasStart := s.startCache.GetNumberDataPoint(identifier)
 	if !hasStart {
-		if point.StartTimestamp() == 0 || !point.StartTimestamp().AsTime().Before(point.Timestamp().AsTime()) {
+		if point.StartTimestamp() == 0 || !startBeforeEnd(point.StartTimestamp(), point.Timestamp()) {
 			// This is the first time we've seen this metric, or we received
 			// an explicit reset point as described in
 			// https://github.com/open-telemetry/opentelemetry-specification/blob/9555f9594c7ffe5dc333b53da5e0f880026cead1/specification/metrics/datamodel.md#resets-and-gaps
@@ -266,7 +266,7 @@ func (s *standardNormalizer) NormalizeNumberDataPoint(point pmetric.NumberDataPo
 		// don't find a previous point
 		previous = start
 	}
-	if !point.StartTimestamp().AsTime().Before(point.Timestamp().AsTime()) || (point.StartTimestamp() == 0 && lessThanNumberDataPoint(point, previous)) {
+	if !startBeforeEnd(point.StartTimestamp(), point.Timestamp()) || (point.StartTimestamp() == 0 && lessThanNumberDataPoint(point, previous)) {
 		// This is a reset point, but we have seen this timeseries before, so we know the reset happened in the time period since the last point.
 		// Assume the reset occurred at T - 1 ms, and leave the value untouched.
 		point.SetStartTimestamp(pcommon.Timestamp(uint64(point.Timestamp()) - uint64(time.Millisecond)))
@@ -280,7 +280,7 @@ func (s *standardNormalizer) NormalizeNumberDataPoint(point pmetric.NumberDataPo
 		s.startCache.SetNumberDataPoint(identifier, zeroPoint)
 		return true
 	}
-	if !start.Timestamp().AsTime().Before(point.Timestamp().AsTime()) {
+	if !startBeforeEnd(start.Timestamp(), point.Timestamp()) {
 		// We found a cached start timestamp that wouldn't produce a valid point.
 		// Drop it and log.
 		s.log.Info(
@@ -323,7 +323,7 @@ func subtractNumberDataPoint(a, b pmetric.NumberDataPoint) {
 func (s *standardNormalizer) NormalizeSummaryDataPoint(point pmetric.SummaryDataPoint, identifier uint64) bool {
 	start, hasStart := s.startCache.GetSummaryDataPoint(identifier)
 	if !hasStart {
-		if point.StartTimestamp() == 0 || !point.StartTimestamp().AsTime().Before(point.Timestamp().AsTime()) {
+		if point.StartTimestamp() == 0 || !startBeforeEnd(point.StartTimestamp(), point.Timestamp()) {
 			// This is the first time we've seen this metric, or we received
 			// an explicit reset point as described in
 			// https://github.com/open-telemetry/opentelemetry-specification/blob/9555f9594c7ffe5dc333b53da5e0f880026cead1/specification/metrics/datamodel.md#resets-and-gaps
@@ -342,7 +342,7 @@ func (s *standardNormalizer) NormalizeSummaryDataPoint(point pmetric.SummaryData
 		// don't find a previous point
 		previous = start
 	}
-	if !point.StartTimestamp().AsTime().Before(point.Timestamp().AsTime()) || (point.StartTimestamp() == 0 && lessThanSummaryDataPoint(point, previous)) {
+	if !startBeforeEnd(point.StartTimestamp(), point.Timestamp()) || (point.StartTimestamp() == 0 && lessThanSummaryDataPoint(point, previous)) {
 		// This is a reset point, but we have seen this timeseries before, so we know the reset happened in the time period since the last point.
 		// Assume the reset occurred at T - 1 ms, and leave the value untouched.
 		point.SetStartTimestamp(pcommon.Timestamp(uint64(point.Timestamp()) - uint64(time.Millisecond)))
@@ -356,7 +356,7 @@ func (s *standardNormalizer) NormalizeSummaryDataPoint(point pmetric.SummaryData
 		s.startCache.SetSummaryDataPoint(identifier, zeroPoint)
 		return true
 	}
-	if !start.Timestamp().AsTime().Before(point.Timestamp().AsTime()) {
+	if !startBeforeEnd(start.Timestamp(), point.Timestamp()) {
 		// We found a cached start timestamp that wouldn't produce a valid point.
 		// Drop it and log.
 		s.log.Info(
