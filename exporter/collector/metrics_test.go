@@ -1684,6 +1684,168 @@ func TestSummaryPointWithoutStartTimeToTimeSeries(t *testing.T) {
 	assert.Equal(t, quantileResult.Points[0].Value.GetDoubleValue(), 1.0)
 }
 
+func TestNonGaugeIntervalSameMicrosecond(t *testing.T) {
+	base := time.Date(2026, 1, 1, 0, 0, 0, 123456000, time.UTC)
+	at := func(ns int) time.Time { return base.Add(time.Duration(ns)) }
+
+	timestamps := []struct {
+		name            string
+		start, end      time.Time
+		expectedEndTime time.Time
+	}{
+		{"same microsecond", at(100), at(400), at(1000)},
+		{"start on the microsecond", at(0), at(999), at(1000)},
+		{"crosses a microsecond boundary", at(900), at(1200), at(1200)},
+		{"end on the next microsecond", at(900), at(1000), at(1000)},
+		{"an hour apart", at(100), at(100).Add(time.Hour), at(100).Add(time.Hour)},
+	}
+
+	type dataPoint interface {
+		SetStartTimestamp(pcommon.Timestamp)
+		SetTimestamp(pcommon.Timestamp)
+	}
+	metrics := []struct {
+		name  string
+		setup func(pmetric.Metric, pmetric.AggregationTemporality) dataPoint
+		// gauges is the number of trailing gauge time series.
+		gauges         int
+		cumulativeOnly bool
+	}{
+		{
+			name: "sum",
+			setup: func(m pmetric.Metric, temporality pmetric.AggregationTemporality) dataPoint {
+				sum := m.SetEmptySum()
+				sum.SetIsMonotonic(true)
+				sum.SetAggregationTemporality(temporality)
+				point := sum.DataPoints().AppendEmpty()
+				point.SetIntValue(1)
+				return point
+			},
+		},
+		{
+			name: "histogram",
+			setup: func(m pmetric.Metric, temporality pmetric.AggregationTemporality) dataPoint {
+				hist := m.SetEmptyHistogram()
+				hist.SetAggregationTemporality(temporality)
+				point := hist.DataPoints().AppendEmpty()
+				point.SetCount(1)
+				point.SetSum(1)
+				point.BucketCounts().FromRaw([]uint64{1, 0})
+				point.ExplicitBounds().FromRaw([]float64{10})
+				return point
+			},
+		},
+		{
+			name: "exponential histogram",
+			setup: func(m pmetric.Metric, temporality pmetric.AggregationTemporality) dataPoint {
+				hist := m.SetEmptyExponentialHistogram()
+				hist.SetAggregationTemporality(temporality)
+				point := hist.DataPoints().AppendEmpty()
+				point.SetCount(1)
+				point.SetSum(1)
+				point.SetZeroCount(1)
+				return point
+			},
+		},
+		{
+			name: "summary",
+			setup: func(m pmetric.Metric, _ pmetric.AggregationTemporality) dataPoint {
+				point := m.SetEmptySummary().DataPoints().AppendEmpty()
+				point.SetCount(1)
+				point.SetSum(1)
+				point.QuantileValues().AppendEmpty().SetQuantile(1)
+				return point
+			},
+			gauges:         1,
+			cumulativeOnly: true,
+		},
+	}
+
+	shutdown := make(chan struct{})
+	defer close(shutdown)
+	normalizers := map[string]func() normalization.Normalizer{
+		"standard normalizer": func() normalization.Normalizer {
+			return normalization.NewStandardNormalizer(shutdown, zap.NewNop())
+		},
+		"disabled normalizer": normalization.NewDisabledNormalizer,
+	}
+
+	for normalizerName, newNormalizer := range normalizers {
+		for _, m := range metrics {
+			for _, temporality := range []pmetric.AggregationTemporality{
+				pmetric.AggregationTemporalityCumulative,
+				pmetric.AggregationTemporalityDelta,
+			} {
+				if m.cumulativeOnly && temporality != pmetric.AggregationTemporalityCumulative {
+					continue
+				}
+				for _, ts := range timestamps {
+					t.Run(fmt.Sprintf("%s/%s/%s/%s", normalizerName, m.name, temporality, ts.name), func(t *testing.T) {
+						mapper, mapperShutdown := newTestMetricMapper()
+						defer mapperShutdown()
+						mapper.normalizer = newNormalizer()
+
+						metric := pmetric.NewMetric()
+						metric.SetName("mymetric")
+						point := m.setup(metric, temporality)
+						point.SetStartTimestamp(pcommon.NewTimestampFromTime(ts.start))
+						point.SetTimestamp(pcommon.NewTimestampFromTime(ts.end))
+
+						series := mapper.metricToTimeSeries(&monitoredrespb.MonitoredResource{}, labels{}, metric, "myproject")
+						require.Greater(t, len(series), m.gauges)
+						firstGauge := len(series) - m.gauges
+						for _, s := range series[:firstGauge] {
+							assert.Equal(t, metricpb.MetricDescriptor_CUMULATIVE, s.MetricKind)
+							assert.Equal(t, &monitoringpb.TimeInterval{
+								StartTime: timestamppb.New(ts.start),
+								EndTime:   timestamppb.New(ts.expectedEndTime),
+							}, s.Points[0].Interval)
+						}
+						for _, s := range series[firstGauge:] {
+							assert.Equal(t, metricpb.MetricDescriptor_GAUGE, s.MetricKind)
+							assert.Equal(t, &monitoringpb.TimeInterval{
+								EndTime: timestamppb.New(ts.end),
+							}, s.Points[0].Interval)
+						}
+					})
+				}
+			}
+		}
+	}
+}
+
+func TestGaugeIntervalSameMicrosecond(t *testing.T) {
+	mapper, shutdown := newTestMetricMapper()
+	defer shutdown()
+	startTime := time.Date(2026, 1, 1, 0, 0, 0, 123456100, time.UTC)
+	endTime := startTime.Add(300 * time.Nanosecond)
+
+	gauge := pmetric.NewMetric()
+	gauge.SetName("mygauge")
+	// Non-monotonic sums are exported as gauges.
+	sum := pmetric.NewMetric()
+	sum.SetName("mysum")
+	sum.SetEmptySum().SetAggregationTemporality(pmetric.AggregationTemporalityCumulative)
+
+	for metric, point := range map[pmetric.Metric]pmetric.NumberDataPoint{
+		gauge: gauge.SetEmptyGauge().DataPoints().AppendEmpty(),
+		sum:   sum.Sum().DataPoints().AppendEmpty(),
+	} {
+		t.Run(metric.Name(), func(t *testing.T) {
+			point.SetIntValue(1)
+			point.SetStartTimestamp(pcommon.NewTimestampFromTime(startTime))
+			point.SetTimestamp(pcommon.NewTimestampFromTime(endTime))
+
+			series := mapper.metricToTimeSeries(&monitoredrespb.MonitoredResource{}, labels{}, metric, "myproject")
+			require.Len(t, series, 1)
+			assert.Equal(t, metricpb.MetricDescriptor_GAUGE, series[0].MetricKind)
+			assert.Equal(t, &monitoringpb.TimeInterval{
+				EndTime: timestamppb.New(endTime),
+			}, series[0].Points[0].Interval)
+		})
+	}
+}
+
 func TestMetricNameToType(t *testing.T) {
 	mapper, shutdown := newTestMetricMapper()
 	defer shutdown()
@@ -2873,4 +3035,3 @@ func TestDestinationProjectQuota(t *testing.T) {
 		})
 	}
 }
-

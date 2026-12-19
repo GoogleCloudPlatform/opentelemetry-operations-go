@@ -898,8 +898,7 @@ func (m *metricMapper) summaryPointToTimeSeries(
 		m.obs.log.Debug("Failed to get metric type (i.e. name) for summary metric. Dropping the metric.", zap.Error(err), zap.Any("metric", metric))
 		return nil
 	}
-	startTime := timestamppb.New(point.StartTimestamp().AsTime())
-	endTime := timestamppb.New(point.Timestamp().AsTime())
+	interval := nonGaugeInterval(point.StartTimestamp(), point.Timestamp())
 	result := []*monitoringpb.TimeSeries{
 		{
 			Resource:    resource,
@@ -908,10 +907,7 @@ func (m *metricMapper) summaryPointToTimeSeries(
 			MetricKind:  metricpb.MetricDescriptor_CUMULATIVE,
 			ValueType:   metricpb.MetricDescriptor_DOUBLE,
 			Points: []*monitoringpb.Point{{
-				Interval: &monitoringpb.TimeInterval{
-					StartTime: startTime,
-					EndTime:   endTime,
-				},
+				Interval: interval,
 				Value: &monitoringpb.TypedValue{Value: &monitoringpb.TypedValue_DoubleValue{
 					DoubleValue: point.Sum(),
 				}},
@@ -931,10 +927,7 @@ func (m *metricMapper) summaryPointToTimeSeries(
 			MetricKind:  metricpb.MetricDescriptor_CUMULATIVE,
 			ValueType:   metricpb.MetricDescriptor_DOUBLE,
 			Points: []*monitoringpb.Point{{
-				Interval: &monitoringpb.TimeInterval{
-					StartTime: startTime,
-					EndTime:   endTime,
-				},
+				Interval: interval,
 				Value: &monitoringpb.TypedValue{Value: &monitoringpb.TypedValue_DoubleValue{
 					DoubleValue: float64(point.Count()),
 				}},
@@ -962,7 +955,7 @@ func (m *metricMapper) summaryPointToTimeSeries(
 			ValueType:   metricpb.MetricDescriptor_DOUBLE,
 			Points: []*monitoringpb.Point{{
 				Interval: &monitoringpb.TimeInterval{
-					EndTime: endTime,
+					EndTime: timestamppb.New(point.Timestamp().AsTime()),
 				},
 				Value: &monitoringpb.TypedValue{Value: &monitoringpb.TypedValue_DoubleValue{
 					DoubleValue: quantile.Value(),
@@ -979,6 +972,22 @@ func (m *metricMapper) summaryPointToTimeSeries(
 		})
 	}
 	return result
+}
+
+// nonGaugeInterval returns the interval of a cumulative or delta point.
+// Cloud Monitoring truncates interval timestamps to microseconds before it
+// checks that the start is before the end, so a point whose start and end are
+// in the same microsecond would be rejected. The end time of such a point is
+// moved to the next microsecond, which keeps its start time unchanged.
+func nonGaugeInterval(start, end pcommon.Timestamp) *monitoringpb.TimeInterval {
+	startTime, endTime := start.AsTime(), end.AsTime()
+	if startTime.Before(endTime) && startTime.UnixMicro() == endTime.UnixMicro() {
+		endTime = startTime.Truncate(time.Microsecond).Add(time.Microsecond)
+	}
+	return &monitoringpb.TimeInterval{
+		StartTime: timestamppb.New(startTime),
+		EndTime:   timestamppb.New(endTime),
+	}
 }
 
 func (m *metricMapper) exemplar(ex pmetric.Exemplar, projectID string) *distribution.Distribution_Exemplar {
@@ -1172,8 +1181,6 @@ func (m *metricMapper) histogramToTimeSeries(
 
 	// We treat deltas as cumulatives w/ resets.
 	metricKind := metricpb.MetricDescriptor_CUMULATIVE
-	startTime := timestamppb.New(point.StartTimestamp().AsTime())
-	endTime := timestamppb.New(point.Timestamp().AsTime())
 	value := m.histogramPoint(point, projectID)
 	return []*monitoringpb.TimeSeries{{
 		Resource:    resource,
@@ -1182,11 +1189,8 @@ func (m *metricMapper) histogramToTimeSeries(
 		MetricKind:  metricKind,
 		ValueType:   metricpb.MetricDescriptor_DISTRIBUTION,
 		Points: []*monitoringpb.Point{{
-			Interval: &monitoringpb.TimeInterval{
-				StartTime: startTime,
-				EndTime:   endTime,
-			},
-			Value: value,
+			Interval: nonGaugeInterval(point.StartTimestamp(), point.Timestamp()),
+			Value:    value,
 		}},
 		Metric: &metricpb.Metric{
 			Type: t,
@@ -1225,8 +1229,6 @@ func (m *metricMapper) exponentialHistogramToTimeSeries(
 	}
 	// We treat deltas as cumulatives w/ resets.
 	metricKind := metricpb.MetricDescriptor_CUMULATIVE
-	startTime := timestamppb.New(point.StartTimestamp().AsTime())
-	endTime := timestamppb.New(point.Timestamp().AsTime())
 	value := m.exponentialHistogramPoint(point, projectID)
 	return []*monitoringpb.TimeSeries{{
 		Resource:    resource,
@@ -1235,11 +1237,8 @@ func (m *metricMapper) exponentialHistogramToTimeSeries(
 		MetricKind:  metricKind,
 		ValueType:   metricpb.MetricDescriptor_DISTRIBUTION,
 		Points: []*monitoringpb.Point{{
-			Interval: &monitoringpb.TimeInterval{
-				StartTime: startTime,
-				EndTime:   endTime,
-			},
-			Value: value,
+			Interval: nonGaugeInterval(point.StartTimestamp(), point.Timestamp()),
+			Value:    value,
 		}},
 		Metric: &metricpb.Metric{
 			Type: t,
@@ -1259,7 +1258,7 @@ func (m *metricMapper) sumPointToTimeSeries(
 	point pmetric.NumberDataPoint,
 ) []*monitoringpb.TimeSeries {
 	metricKind := metricpb.MetricDescriptor_CUMULATIVE
-	var startTime *timestamppb.Timestamp
+	interval := &monitoringpb.TimeInterval{EndTime: timestamppb.New(point.Timestamp().AsTime())}
 	if point.Flags().NoRecordedValue() {
 		// Drop points without a value.  This may be a staleness marker from
 		// prometheus.
@@ -1278,10 +1277,9 @@ func (m *metricMapper) sumPointToTimeSeries(
 				return nil
 			}
 		}
-		startTime = timestamppb.New(point.StartTimestamp().AsTime())
+		interval = nonGaugeInterval(point.StartTimestamp(), point.Timestamp())
 	} else {
 		metricKind = metricpb.MetricDescriptor_GAUGE
-		startTime = nil
 	}
 	value, valueType := m.numberDataPointToValue(point, metricKind, metric.Unit())
 
@@ -1292,11 +1290,8 @@ func (m *metricMapper) sumPointToTimeSeries(
 		MetricKind:  metricKind,
 		ValueType:   valueType,
 		Points: []*monitoringpb.Point{{
-			Interval: &monitoringpb.TimeInterval{
-				StartTime: startTime,
-				EndTime:   timestamppb.New(point.Timestamp().AsTime()),
-			},
-			Value: value,
+			Interval: interval,
+			Value:    value,
 		}},
 		Metric: &metricpb.Metric{
 			Type: t,
