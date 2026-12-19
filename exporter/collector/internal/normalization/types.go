@@ -15,9 +15,6 @@
 package normalization
 
 import (
-	"time"
-
-	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/pmetric"
 )
 
@@ -35,12 +32,4 @@ type Normalizer interface {
 	// NormalizeSummaryDataPoint normalizes a summary.
 	// It returns the normalized point, and true if the point should be kept.
 	NormalizeSummaryDataPoint(point pmetric.SummaryDataPoint, identifier uint64) bool
-}
-
-// startBeforeEnd reports whether start is before end once both are truncated
-// to microseconds. Cloud Monitoring keeps time intervals at microsecond
-// precision, so a point whose start and end fall in the same microsecond is
-// rejected there as start == end, even if start is before end in nanoseconds.
-func startBeforeEnd(start, end pcommon.Timestamp) bool {
-	return start.AsTime().Truncate(time.Microsecond).Before(end.AsTime().Truncate(time.Microsecond))
 }
